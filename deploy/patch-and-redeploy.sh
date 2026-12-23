@@ -33,23 +33,28 @@ if [ "$active" -gt 0 ] && [ "$skips" -lt "$MAX_SKIPS" ]; then
 fi
 echo 0 > "$SKIP_COUNT_FILE"
 
+# Tag the current (good, running) image as "previous" BEFORE building, since the
+# build below overwrites the "latest" tag with the new candidate.
+docker tag tintin-web:latest tintin-web:previous 2>/dev/null || true
+
 log "BUILD: rebuilding image with --pull"
 if ! docker compose build --pull tintin >> "$LOG_FILE" 2>&1; then
     log "FAIL: build failed, leaving running container untouched"
     exit 1
 fi
 
-docker tag tintin-web:latest tintin-web:previous 2>/dev/null || true
-
 log "SMOKE: starting candidate standalone on port $SMOKE_PORT"
-CID=$(docker run -d --rm -p "$SMOKE_PORT:80" tintin-web:latest ttyd -p 80 echo smoke-ok)
-sleep 2
+# No command override here: this must run the image's real CMD so the smoke
+# test actually exercises the real startup path, not a stand-in command.
+CID=$(docker run -d --rm -p "$SMOKE_PORT:80" tintin-web:latest)
+sleep 3
 if curl -fs "http://127.0.0.1:$SMOKE_PORT/" > /dev/null; then
     log "SMOKE: passed"
     docker stop "$CID" >/dev/null 2>&1 || true
 else
     log "FAIL: smoke test failed, discarding candidate, leaving running container untouched"
     docker stop "$CID" >/dev/null 2>&1 || true
+    docker tag tintin-web:previous tintin-web:latest 2>/dev/null || true
     exit 1
 fi
 
