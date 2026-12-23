@@ -1,0 +1,9 @@
+[Unit]
+Description=Rebuild and redeploy tintin-web with latest patches
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/tintin-web
+ExecStart=/opt/tintin-web/deploy/patch-and-redeploy.sh

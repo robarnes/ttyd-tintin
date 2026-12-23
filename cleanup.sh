@@ -10,8 +10,11 @@ check_and_cleanup() {
         # Terminate immediately if CPU usage is over 90%
         if [ "$cpu_usage" -gt 90 ]; then
             process_name=$(ps -p $pid -o comm=)
-            echo "$(date): Extreme CPU usage detected for $process_name process with PID $pid (CPU: $cpu_usage%). Terminating immediately." | tee -a /app/logs/cleanup.log
-            kill -9 "$pid"
+            if kill -9 "$pid" 2>/app/logs/cleanup.log.err; then
+                echo "$(date): Extreme CPU usage detected for $process_name process with PID $pid (CPU: $cpu_usage%). Terminated." | tee -a /app/logs/cleanup.log
+            else
+                echo "$(date): Extreme CPU usage detected for $process_name process with PID $pid (CPU: $cpu_usage%), but kill FAILED: $(cat /app/logs/cleanup.log.err)" | tee -a /app/logs/cleanup.log
+            fi
             continue
         fi
 
@@ -25,8 +28,11 @@ check_and_cleanup() {
             # If CPU usage is still above 20%, terminate the process
             if [ "$cpu_usage_again" -gt 20 ]; then
                 process_name=$(ps -p $pid -o comm=)
-                echo "$(date): High CPU usage detected for $process_name process with PID $pid (CPU: $cpu_usage_again%). Terminating process." | tee -a /app/logs/cleanup.log
-                kill -9 "$pid"
+                if kill -9 "$pid" 2>/app/logs/cleanup.log.err; then
+                    echo "$(date): High CPU usage detected for $process_name process with PID $pid (CPU: $cpu_usage_again%). Terminated." | tee -a /app/logs/cleanup.log
+                else
+                    echo "$(date): High CPU usage detected for $process_name process with PID $pid (CPU: $cpu_usage_again%), but kill FAILED: $(cat /app/logs/cleanup.log.err)" | tee -a /app/logs/cleanup.log
+                fi
             fi
         fi
     done

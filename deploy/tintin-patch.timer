@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly patch-and-redeploy for tintin-web
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

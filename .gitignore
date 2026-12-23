@@ -14,3 +14,8 @@
 # Claude Code files
 .claude/
 CLAUDE.md
+
+# Runtime state - never commit live data, logs, or per-deployment config
+/data/
+/logs/
+.env

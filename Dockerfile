@@ -1,8 +1,8 @@
-FROM ubuntu:22.04
+FROM ubuntu:24.04
 
 # Install build dependencies and other required packages
 RUN apt update && \
-    apt install -y build-essential libncurses5-dev libncursesw5-dev zlib1g-dev libpcre3-dev bash sqlite3 wget inotify-tools uuid-runtime sudo xxd && \
+    apt install -y build-essential libncurses-dev zlib1g-dev libpcre3-dev bash sqlite3 wget inotify-tools uuid-runtime sudo xxd openssl && \
     wget -qO /usr/local/bin/ttyd https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.x86_64 && \
     chmod +x /usr/local/bin/ttyd && \
     rm -rf /var/lib/apt/lists/*

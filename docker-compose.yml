@@ -1,0 +1,56 @@
+services:
+  tintin:
+    build: .
+    image: tintin-web
+    restart: unless-stopped
+    expose:
+      - "80"
+    networks:
+      default:
+        ipv4_address: 172.28.1.10
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    mem_limit: 512m
+    cpus: 0.9
+    pids_limit: 300
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - KILL
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - DOMAIN=${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - tintin
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  default:
+    name: tintin-net
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-tintin
+    ipam:
+      config:
+        - subnet: 172.28.1.0/24

@@ -12,44 +12,34 @@ A containerized web wrapper around [TinTin++](https://tintin.mudhalla.net), prov
 
 ## Prerequisites
 
-- Docker
+- Docker, with the Compose plugin (`docker compose version`)
+- A domain name pointed at the host (needed for automatic HTTPS — see below)
 
 ## Quick Start
 
-1. **Build the Docker image:**
+This repo runs as two containers via `docker-compose.yml`: `tintin` (the TinTin++/ttyd app, not directly reachable from outside the compose network) and `caddy` (a reverse proxy that terminates TLS and is the only thing bound to 80/443).
+
+1. **Point a domain at this host**, then set it:
    ```bash
-   docker build -t tintin-web .
+   cp .env.example .env
+   # edit .env and set DOMAIN=your-actual-domain.com
    ```
 
-2. **Create directories for persistent data:**
+2. **Bring up the stack:**
    ```bash
-   mkdir -p /path/to/tintinData /path/to/tintinLogs
+   docker compose up -d --build
    ```
+   This builds the `tintin` image, starts it with the resource limits and minimal Linux capabilities defined in `docker-compose.yml`, and starts Caddy, which automatically obtains and renews a Let's Encrypt certificate for `DOMAIN` the first time it's reached over port 80/443.
 
-3. **Run the container:**
-   ```bash
-   docker run -d --restart unless-stopped \
-     -p 80:80 \
-     -v /path/to/tintinData:/app/data \
-     -v /path/to/tintinLogs:/app/logs \
-     tintin-web
-   ```
+   Persistent data lands in `./data` (the user database) and `./logs`, both bind-mounted by `docker-compose.yml` — back up `./data/tintin_users.db` (see **Backups** below); `./logs` is safe to rotate/delete.
 
-   | Flag | Purpose |
-   |------|---------|
-   | `-d` | Run in background (detached) |
-   | `--restart unless-stopped` | Auto-restart on reboot/crash |
-   | `-p 80:80` | Map port 80 to host |
-   | `-v .../tintinData:/app/data` | Persist user database and configs |
-   | `-v .../tintinLogs:/app/logs` | Persist log files |
+3. **Access the client:**
+   Open your browser to `https://your-actual-domain.com/`
 
-   **Important:** Mount `/app/data` and `/app/logs` to host directories to preserve user accounts and configurations when rebuilding the container.
+4. **Register/Login:**
+   Create an account or log in to access your TinTin++ session. Passwords are hashed (SHA-512 crypt) before being stored; if you're upgrading from an older deployment with plaintext passwords, each account is rehashed automatically the next time that user logs in — no reset needed.
 
-4. **Access the client:**
-   Open your browser to `http://localhost/`
-
-5. **Register/Login:**
-   Create an account or log in to access your TinTin++ session.
+**Testing without a domain/TLS:** Caddy's automatic HTTPS requires a real, publicly resolvable domain. To try the stack locally without one, run `DOMAIN=:80 docker compose up -d --build` instead — Caddy then serves plain HTTP on port 80 with no certificate.
 
 ## Customization
 
@@ -95,12 +85,15 @@ Full documentation: https://tintin.mudhalla.net/manual/
 
 | File | Purpose |
 |------|---------|
-| `Dockerfile` | Ubuntu 22.04 base, builds TinTin++ from source, exposes port 80 |
-| `entrypoint.sh` | User login/registration, launches TinTin++ session |
+| `Dockerfile` | Ubuntu 24.04 base, builds TinTin++ from source, serves ttyd on an internal port |
+| `docker-compose.yml` | Wires up `tintin` + `caddy`, resource limits, capability restrictions |
+| `Caddyfile` | Reverse proxy config: terminates TLS for `DOMAIN`, proxies to `tintin` |
+| `entrypoint.sh` | User login/registration (hashed passwords, transparent upgrade from plaintext), launches TinTin++ session |
 | `init_db.sh` | Creates SQLite schema for user management |
 | `file_watcher.sh` | Monitors config changes, saves to DB as hex-encoded BLOBs |
 | `cleanup.sh` | CPU usage monitor, kills runaway processes |
 | `defaultConfig` | Default TinTin++ script with connection aliases |
+| `deploy/patch-and-redeploy.sh` + `deploy/tintin-patch.{service,timer}` | Weekly automated rebuild/smoke-test/redeploy (see **Automated Patching**) |
 
 ### TinTin++ Source
 
@@ -122,18 +115,63 @@ User data is stored in SQLite at `/app/data/tintin_users.db`:
 CREATE TABLE users (
     user_id INTEGER PRIMARY KEY,
     username TEXT UNIQUE,
-    password TEXT,
+    password TEXT,           -- SHA-512 crypt hash ($6$...); legacy plaintext
+                              -- rows are rehashed on that user's next login
     settings BLOB,           -- Hex-encoded config file
     config_id TEXT UNIQUE,   -- UUID for per-user tracking
     last_modified TIMESTAMP
 );
 ```
 
-## Security: Locking Down Host and Container with iptables
+## Security
 
-When exposing this container to the internet, it's important to restrict both host access and container outbound traffic. The following setup uses iptables with the `DOCKER-USER` chain to control container networking while securing the host.
+Exposing this to the internet calls for a few layers, beyond TLS (above): container-level hardening, host/network lockdown, password storage, backups, and keeping the image patched. Each is independent — use what applies to your setup.
 
-### Prerequisites
+### Container Hardening
+
+`docker-compose.yml` already applies this; no action needed unless you're running it a different way:
+
+- **Resource limits** (`mem_limit`, `cpus`, `pids_limit`) cap the blast radius of a single runaway or compromised session beyond what `cleanup.sh`'s CPU monitor catches on its own.
+- **Minimal capabilities**: the container drops every Linux capability except `SETUID`, `SETGID`, `CHOWN`, `DAC_OVERRIDE`, and `FOWNER` — exactly what `entrypoint.sh` needs to create a per-session Linux user (`useradd`), drop into it (`su`), and set ownership/permissions on that user's config file. Nothing else is granted. `security_opt: no-new-privileges` prevents anything inside from escalating via setuid binaries.
+
+### Password Storage
+
+Passwords are stored as SHA-512 crypt hashes (`$6$...`), generated and verified with `openssl passwd -6` in `entrypoint.sh`. If a stored value doesn't look like a hash (an older plaintext row), the user's password is checked the old way once, then immediately rehashed and saved — every account upgrades itself the next time that player logs in, with no forced reset.
+
+### Backups
+
+The only state worth protecting is `/app/data/tintin_users.db` (`./data/tintin_users.db` from the host) — it holds every account and every player's saved TinTin++ config. A simple daily cron:
+
+```bash
+# /etc/cron.d/tintin-backup
+0 3 * * * root sqlite3 /opt/tintin-web/data/tintin_users.db ".backup /opt/tintin-web/backups/tintin_users-$(date +\%F).db"
+```
+
+Copy `backups/` off the host regularly (e.g. to object storage) — a backup that only exists on the box it's protecting against isn't much of a backup.
+
+### Log Rotation
+
+`/app/logs/*.log` (`entrypoint.log`, `cleanup.log`, `patch.log`) grow forever with no rotation. Add a `logrotate` config on the host:
+
+```
+# /etc/logrotate.d/tintin-web
+/opt/tintin-web/logs/*.log {
+    weekly
+    rotate 8
+    compress
+    missingok
+    notifempty
+}
+```
+
+### Automated Patching
+
+Two different things need patching, handled two different ways:
+
+- **Host OS** (kernel, libc, openssl, etc.): install `unattended-upgrades` and enable `Unattended-Upgrade::Automatic-Reboot` with a fixed low-traffic window, so security updates that need a reboot don't just sit there.
+- **This image**: it's built from source, not pulled from a registry, so nothing updates it on its own. `deploy/patch-and-redeploy.sh`, run weekly by `deploy/tintin-patch.timer` (a plain systemd timer — install both files to `/etc/systemd/system/` and `systemctl enable --now tintin-patch.timer`), rebuilds the image with `--pull` (picking up a fresh base-image layer and any repo changes), smoke-tests the candidate standalone on a scratch port before touching anything live, and only swaps it in on success. It skips the swap (logging why, up to 3 times in a row) while a player session is active, so patching never kicks someone off the MUD mid-session — but it also won't let patches sit forever just because someone's always connected.
+
+### Network Lockdown with iptables
 
 Install iptables-persistent to save rules across reboots:
 

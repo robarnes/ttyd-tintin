@@ -14,6 +14,24 @@ escape_sql() {
     echo "$1" | sed "s/'/''/g"
 }
 
+# Hash a password with SHA-512 crypt ($6$salt$hash). Password is piped via
+# stdin rather than passed as an argument so it never appears in `ps`.
+hash_password() {
+    printf '%s' "$1" | openssl passwd -6 -salt "$(openssl rand -hex 8)" -stdin
+}
+
+# True if a stored password value is already a $6$ hash rather than legacy plaintext
+is_hashed() {
+    [[ "$1" == '$6$'* ]]
+}
+
+# Verify a candidate password against a stored $6$ hash
+verify_hash() {
+    local candidate="$1" stored="$2" salt
+    salt=$(echo "$stored" | cut -d'$' -f3)
+    [ "$(printf '%s' "$candidate" | openssl passwd -6 -salt "$salt" -stdin)" = "$stored" ]
+}
+
 #!/bin/bash
 
 #!/bin/bash
@@ -61,17 +79,26 @@ if [ -n "$USER_ROW" ]; then
         read -s PASSWORD
         echo
         if [ -n "$PASSWORD" ]; then
-            PASSWORD=$(escape_sql "$PASSWORD")
             break
         else
             echo "Password cannot be empty. Please enter a valid password."
         fi
     done
 
-    # Verify password directly without additional quotes
-    if [ "$PASSWORD" != "$STORED_PASSWORD" ]; then
-        echo "Incorrect password. Exiting."
-        exit 1
+    if is_hashed "$STORED_PASSWORD"; then
+        if ! verify_hash "$PASSWORD" "$STORED_PASSWORD"; then
+            echo "Incorrect password. Exiting."
+            exit 1
+        fi
+    else
+        # Legacy plaintext row: compare the same way it was stored (escaped), then
+        # transparently upgrade it to a hash so it never has to be compared this way again
+        if [ "$(escape_sql "$PASSWORD")" != "$STORED_PASSWORD" ]; then
+            echo "Incorrect password. Exiting."
+            exit 1
+        fi
+        NEW_HASH=$(hash_password "$PASSWORD")
+        sqlite3 "$DB_PATH" "UPDATE users SET password='$(escape_sql "$NEW_HASH")' WHERE username='$USERNAME';"
     fi
     echo "Welcome back, $USERNAME!"
 else
@@ -84,7 +111,6 @@ else
         read -s PASSWORD
         echo
         if [ -n "$PASSWORD" ]; then
-            PASSWORD=$(escape_sql "$PASSWORD")
             break
         else
             echo "Password cannot be empty. Please enter a valid password."
@@ -93,9 +119,10 @@ else
 
     # Generate a unique config_id for the new user
     CONFIG_ID=$(uuidgen)
-    
-    # Insert the new user, with manually escaped values
-    sqlite3 "$DB_PATH" "INSERT INTO users (username, password, config_id) VALUES ('$USERNAME', '$PASSWORD', '$CONFIG_ID');"
+
+    # Insert the new user, with the password hashed and manually escaped values
+    PASSWORD_HASH=$(hash_password "$PASSWORD")
+    sqlite3 "$DB_PATH" "INSERT INTO users (username, password, config_id) VALUES ('$USERNAME', '$(escape_sql "$PASSWORD_HASH")', '$CONFIG_ID');"
     IS_NEW_USER=true
     echo "User registered successfully."
 fi
